@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Focus Pro | Elite Edition</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;800&display=swap');
+    body { font-family: 'Plus Jakarta Sans', sans-serif; overflow: hidden; height: 100vh; transition: background-color 0.3s; } 
+    .timer-display { font-variant-numeric: tabular-nums; letter-spacing: -0.05em; }
+    .glass { backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.1); }
+    
+    .scroll-container { 
+      height: calc(100vh - 120px); 
+      overflow-y: auto; 
+      padding-bottom: 100px;
+      scrollbar-width: none; 
+    }
+    .scroll-container::-webkit-scrollbar { display: none; }
+
+    @keyframes pulse-focus {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.7; transform: scale(1.02); }
+    }
+    .focus-active { animation: pulse-focus 3s infinite ease-in-out; }
+
+    .day-cell { aspect-ratio: 1; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 800; transition: all 0.2s; color: white; }
+    .bg-heat-high { background-color: #ef4444; } 
+    .bg-heat-medium { background-color: #d946ef; } 
+    .bg-heat-low { background-color: #6366f1; } 
+    .bg-heat-rest { background-color: #10b981; } 
+    .bg-heat-none { background-color: rgba(128, 128, 128, 0.1); color: inherit; opacity: 0.4; }
+    
+    .text-priority-high { color: #ef4444; }
+    .text-priority-medium { color: #d946ef; }
+    .text-priority-low { color: #6366f1; }
+
+    .today-marker { 
+      outline: 4px solid #facc15; 
+      outline-offset: 2px; 
+      box-shadow: 0 0 15px rgba(250, 204, 21, 0.6);
+    }
+    .streak-glow { filter: drop-shadow(0 0 8px #f97316); }
+    select { background: transparent; cursor: pointer; font-weight: 800; border: none; outline: none; }
+    option { background: white; color: black; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    const { useState, useEffect, useMemo, useRef } = React;
+    const h = React.createElement;
+
+    const SOUNDS = {
+      focus: 'https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3',
+      break: 'https://assets.mixkit.co/active_storage/sfx/951/951-preview.mp3'
+    };
+
+    function FocusApp() {
+      const [darkMode, setDarkMode] = useState(() => JSON.parse(localStorage.getItem('f_dark')) ?? true);
+      const [tasks, setTasks] = useState(() => JSON.parse(localStorage.getItem('f_tasks')) || []);
+      const [history, setHistory] = useState(() => JSON.parse(localStorage.getItem('f_hist')) || []);
+      const [activeTab, setActiveTab] = useState('timer');
+      const [statUnit, setStatUnit] = useState('hrs');
+      const [taskFilter, setTaskFilter] = useState('all');
+      const [viewDate, setViewDate] = useState(new Date());
+      const [statSlide, setStatSlide] = useState(0); 
+      const [statsCollapsed, setStatsCollapsed] = useState(false);
+      const [modal, setModal] = useState({ isVisible: false, title: "", message: "", type: "focus" });
+      
+      const [mode, setMode] = useState('focus');
+      const [time, setTime] = useState(1500);
+      const [totalTime, setTotalTime] = useState(1500);
+      const [isRunning, setIsRunning] = useState(false);
+      const [trackingTaskId, setTrackingTaskId] = useState(null);
+      const [editingTaskId, setEditingTaskId] = useState(null);
+      const [customMin, setCustomMin] = useState("25");
+      const [newTask, setNewTask] = useState("");
+      const [newPriority, setNewPriority] = useState("medium");
+
+      const activeAudio = useRef(null);
+      const chartRef = useRef(null);
+      const chartInstance = useRef(null);
+
+      useEffect(() => {
+        localStorage.setItem('f_tasks', JSON.stringify(tasks));
+        localStorage.setItem('f_hist', JSON.stringify(history));
+        localStorage.setItem('f_dark', JSON.stringify(darkMode));
+        if (Notification.permission === 'default') Notification.requestPermission();
+      }, [tasks, history, darkMode]);
+
+      useEffect(() => {
+        let interval = null;
+        if (isRunning && time > 0) {
+          interval = setInterval(() => setTime(t => t - 1), 1000);
+        } else if (time === 0 && isRunning) {
+          handleTimerEnd();
+        }
+        return () => clearInterval(interval);
+      }, [isRunning, time]);
+
+      // Chart Logic with Priority Colors
+      useEffect(() => {
+        if (activeTab === 'stats' && chartRef.current) {
+          const ctx = chartRef.current.getContext('2d');
+          if (chartInstance.current) chartInstance.current.destroy();
+
+          const last7Days = [...Array(7)].map((_, i) => {
+            const d = new Date();
+            d.setDate(d.getDate() - (6 - i));
+            return d;
+          });
+
+          const chartData = last7Days.map(date => {
+            const dayLogs = history.filter(h => h.type === 'focus' && new Date(h.date).toDateString() === date.toDateString());
+            const dayMins = dayLogs.reduce((acc, curr) => acc + curr.duration, 0);
+            
+            // Determine dominant priority for the day
+            const priorities = dayLogs.map(l => l.priority);
+            const dominantPriority = priorities.length > 0 
+              ? priorities.sort((a,b) => priorities.filter(v => v===a).length - priorities.filter(v => v===b).length).pop() 
+              : 'default';
+
+            const colors = { high: '#ef4444', medium: '#d946ef', low: '#6366f1', default: darkMode ? '#1e293b' : '#e2e8f0' };
+
+            return {
+              value: statUnit === 'hrs' ? (dayMins / 60).toFixed(1) : dayMins,
+              color: colors[dominantPriority] || colors.default
+            };
+          });
+
+          chartInstance.current = new Chart(ctx, {
+            type: 'bar',
+            data: {
+              labels: last7Days.map(d => d.toLocaleDateString('en-US', { weekday: 'short' })),
+              datasets: [{
+                label: `Focus (${statUnit})`,
+                data: chartData.map(d => d.value),
+                backgroundColor: chartData.map(d => d.color),
+                borderRadius: 8,
+                borderSkipped: false,
+              }]
+            },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              plugins: { legend: { display: false } },
+              scales: {
+                y: { beginAtZero: true, grid: { color: darkMode ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)' }, ticks: { color: darkMode ? '#94a3b8' : '#64748b' } },
+                x: { grid: { display: false }, ticks: { color: darkMode ? '#94a3b8' : '#64748b' } }
+              }
+            }
+          });
+        }
+      }, [activeTab, history, statUnit, darkMode]);
+
+      const handleTimerEnd = () => {
+        setIsRunning(false);
+        if (activeAudio.current) {
+          activeAudio.current.pause();
+          activeAudio.current = null;
+        }
+
+        const audioType = (mode === 'focus') ? 'focus' : 'break';
+        const alarm = new Audio(SOUNDS[audioType]);
+        alarm.loop = true;
+        activeAudio.current = alarm;
+        
+        alarm.play().catch(err => console.log("Audio play blocked."));
+
+        setTimeout(() => {
+          if (activeAudio.current) {
+            activeAudio.current.pause();
+            activeAudio.current = null;
+          }
+        }, 8000);
+
+        const title = mode === 'focus' ? "Focus Session Complete!" : "Break Finished!";
+        const body = mode === 'focus' ? "Great work! Time to recharge." : "Ready to dive back in?";
+        
+        if (Notification.permission === 'granted') {
+          new Notification(title, { body, icon: 'https://cdn-icons-png.flaticon.com/512/2553/2553313.png' });
+        }
+        
+        if ("vibrate" in navigator) navigator.vibrate([500, 200, 500]);
+        setModal({ isVisible: true, title, message: body, type: mode });
+
+        if (mode === 'focus') {
+          const task = tasks.find(t => t.id === trackingTaskId);
+          const log = {
+            id: Date.now(),
+            type: 'focus',
+            priority: task ? task.priority : 'low',
+            taskName: task ? task.text : "General Focus",
+            duration: Math.floor(totalTime / 60),
+            date: new Date().toISOString()
+          };
+          setHistory([log, ...history]);
+          if (trackingTaskId) {
+            setTasks(tasks.map(t => t.id === trackingTaskId ? {...t, lastDone: new Date().toISOString()} : t));
+          }
+        }
+      };
+
+      const selectTaskForFocus = (id) => {
+        if (isRunning && trackingTaskId !== id) {
+          const confirmReset = confirm("A session is currently running. Switch task and reset timer?");
+          if (!confirmReset) return;
+          setIsRunning(false);
+          setTime(totalTime);
+        }
+        setTrackingTaskId(id);
+        setActiveTab('timer');
+      };
+
+      const unlockAudio = () => {
+        const silent = new Audio();
+        silent.play().catch(() => {});
+      };
+
+      // Corrected Streak Logic
+      const streakCount = useMemo(() => {
+        if (history.length === 0) return 0;
+        const workedDates = new Set(history.map(h => new Date(h.date).toDateString()));
+        let s = 0;
+        let d = new Date();
+        while(workedDates.has(d.toDateString())) { 
+            s++; 
+            d.setDate(d.getDate() - 1); 
+        }
+        return s;
+      }, [history]);
+
+      const rank = useMemo(() => {
+        const s = streakCount;
+        if (s >= 365) return { label: 'STREAK HUNTER', icon: '🏹' };
+        if (s >= 150) return { label: 'SUPERNOVA', icon: '☀️' };
+        if (s >= 100) return { label: 'CENTURION', icon: '🌌' };
+        if (s >= 69) return { label: 'LEGEND', icon: '💎' };
+        if (s >= 45) return { label: 'OVERDRIVE', icon: '⚡' };
+        if (s >= 21) return { label: 'NEURO-LINK', icon: '🧠' };
+        if (s >= 7) return { label: 'GUARDIAN', icon: '🛡️' };
+        return { label: 'NOVICE', icon: '🌱' };
+      }, [streakCount]);
+
+      const yearlyReview = useMemo(() => {
+        const monthlyBuckets = {};
+        let totalMins = 0;
+        history.filter(h => h.type === 'focus').forEach(log => {
+          const m = new Date(log.date).toLocaleString('default', { month: 'long', year: 'numeric' });
+          monthlyBuckets[m] = (monthlyBuckets[m] || 0) + log.duration;
+          totalMins += log.duration;
+        });
+        const peakMonth = Object.entries(monthlyBuckets).sort((a,b) => b[1] - a[1])[0] || ["None", 0];
+        return { peak: peakMonth[0], total: totalMins };
+      }, [history]);
+
+      const taskStats = useMemo(() => {
+        const stats = {};
+        history.filter(h => h.type === 'focus').forEach(log => {
+          if (!stats[log.taskName]) stats[log.taskName] = { mins: 0, priority: log.priority };
+          stats[log.taskName].mins += log.duration;
+        });
+        return Object.entries(stats).sort((a,b) => b[1].mins - a[1].mins);
+      }, [history]);
+
+      const handleTaskEdit = (id, field, value) => {
+        setTasks(tasks.map(t => t.id === id ? { ...t, [field]: value } : t));
+      };
+
+      const deleteTask = (id) => {
+        if(confirm("Delete this task?")) {
+            if(trackingTaskId === id) setTrackingTaskId(null);
+            setTasks(tasks.filter(t => t.id !== id));
+        }
+      };
+
+      const archiveCompleted = () => {
+        setTasks(tasks.map(t => t.done ? { ...t, archived: true } : t));
+      };
+
+      const unarchiveTask = (id) => {
+        setTasks(tasks.map(t => t.id === id ? { ...t, archived: false } : t));
+      };
+
+      const clearArchived = () => {
+        if(confirm("Permanently delete all archived tasks?")) {
+            setTasks(tasks.filter(t => !t.archived));
+        }
+      };
+
+      const exportData = () => {
+        const data = JSON.stringify({ tasks, history });
+        const blob = new Blob([data], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `focus_pro_data_${new Date().toISOString().split('T')[0]}.json`;
+        a.click();
+      };
+
+      const importData = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (event) => {
+          try {
+            const imported = JSON.parse(event.target.result);
+            if (confirm("Merge with current data? (Cancel will overwrite everything)")) {
+              setTasks(prev => [...prev, ...imported.tasks.filter(it => !prev.some(pt => pt.id === it.id))]);
+              setHistory(prev => [...prev, ...imported.history.filter(ih => !prev.some(ph => ph.id === ih.id))]);
+            } else {
+              setTasks(imported.tasks);
+              setHistory(imported.history);
+            }
+          } catch (err) { alert("Invalid file format."); }
+        };
+        reader.readAsText(file);
+      };
+
+      const theme = darkMode ? { bg: 'bg-[#0a0c12] text-white', card: 'bg-[#141824] border-gray-800' } : { bg: 'bg-slate-50 text-slate-900', card: 'bg-white border-slate-200' };
+
+      const formatTimeVal = (mins) => {
+        return statUnit === 'hrs' ? `${(mins / 60).toFixed(1)}h` : `${mins}m`;
+      };
+
+      const PopUpModal = () => {
+        if (!modal.isVisible) return null;
+        return h('div', { className: 'fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-xl px-6', onClick: unlockAudio },
+          h('div', { className: `w-full max-w-sm p-10 rounded-[50px] border-2 text-center shadow-2xl ${theme.card} ${modal.type === 'focus' ? 'border-indigo-500/50' : 'border-emerald-500/50'}` },
+            h('div', { className: `w-20 h-20 mx-auto mb-6 rounded-full flex items-center justify-center text-4xl shadow-lg ${modal.type === 'focus' ? 'bg-indigo-600' : 'bg-emerald-600'}` }, 
+              modal.type === 'focus' ? '🎯' : '☕'
+            ),
+            h('h2', { className: 'text-3xl font-black italic mb-2 tracking-tight' }, modal.title.toUpperCase()),
+            h('p', { className: 'text-sm font-bold opacity-60 mb-10 leading-relaxed' }, modal.message),
+            h('button', { 
+              onClick: () => {
+                if(activeAudio.current) { activeAudio.current.pause(); activeAudio.current = null; }
+                setModal({ ...modal, isVisible: false });
+              },
+              className: `w-full py-5 rounded-3xl font-black text-white shadow-xl hover:scale-105 transition-all duration-300 ${modal.type === 'focus' ? 'bg-indigo-600 shadow-indigo-500/20' : 'bg-emerald-600 shadow-emerald-500/20'}`
+            }, 'CONTINUE')
+          )
+        );
+      };
+
+      return h('div', { className: `h-screen flex flex-col ${theme.bg}`, onClick: unlockAudio },
+        h(PopUpModal),
+        h('nav', { className: `glass px-8 py-4 flex justify-between items-center ${theme.card} border-b z-50` },
+          h('h1', { className: 'text-2xl font-black italic text-indigo-500' }, 'FOCUS PRO'),
+          h('div', { className: 'flex gap-1 bg-black/20 p-1 rounded-2xl' },
+            ['timer', 'tasks', 'archive', 'stats', 'calendar'].map(t => h('button', {
+              key: t, onClick: () => setActiveTab(t),
+              className: `px-5 py-2 rounded-xl font-bold text-sm transition-all ${activeTab === t ? 'bg-indigo-600 text-white shadow-lg' : 'opacity-50'}`
+            }, t.toUpperCase()))
+          ),
+          h('button', { onClick: () => setDarkMode(!darkMode), className: 'text-xl' }, darkMode ? '☀️' : '🌙')
+        ),
+
+        h('main', { className: 'flex-1 overflow-hidden max-w-4xl mx-auto w-full' },
+          h('div', { className: 'scroll-container p-6' },
+          
+          activeTab === 'timer' && h('div', { className: 'space-y-6' },
+            h('div', { className: `p-12 rounded-[60px] border shadow-2xl text-center relative ${theme.card}` },
+              h('div', { className: 'absolute top-8 right-10 flex flex-col items-center' },
+                h('span', { className: `text-4xl ${streakCount > 0 ? 'streak-glow' : 'opacity-20 grayscale'}` }, rank.icon),
+                h('span', { className: 'text-[9px] font-black' }, rank.label),
+                h('span', { className: 'text-xs font-bold text-orange-500' }, `🔥 ${streakCount}`)
+              ),
+              h('div', { className: 'flex justify-center gap-3 mb-6' },
+                [['focus', 1500], ['short', 300], ['long', 900]].map(([m, s]) => 
+                  h('button', { key: m, onClick: () => { setMode(m); setTime(s); setTotalTime(s); setIsRunning(false); }, className: `px-5 py-2 rounded-full font-black text-[10px] uppercase tracking-widest ${mode === m ? 'bg-indigo-600 text-white' : 'bg-gray-500/10'}` }, m))
+              ),
+              h('div', { className: `inline-block px-8 py-3 rounded-2xl border mb-8 ${mode === 'focus' ? 'focus-active bg-indigo-500/10 border-indigo-500/30' : 'bg-emerald-500/10 border-emerald-500/30'}` },
+                h('p', { className: 'text-[10px] font-black uppercase tracking-widest opacity-60' }, mode === 'focus' ? 'Current Focus' : 'Recharging'),
+                h('p', { className: 'text-xl font-extrabold' }, mode === 'focus' ? `🎯 ${tasks.find(t => t.id === trackingTaskId)?.text || "General Focus"}` : '🧘 Relaxation Mode')
+              ),
+              h('h2', { className: 'timer-display text-[100px] md:text-[150px] font-black leading-none mb-10' }, `${Math.floor(time/60)}:${(time%60).toString().padStart(2, '0')}`),
+              h('div', { className: 'flex justify-center gap-4' },
+                h('button', { onClick: () => setIsRunning(!isRunning), className: `px-12 py-5 rounded-3xl font-black text-xl text-white shadow-xl ${isRunning ? 'bg-rose-500' : 'bg-indigo-600'}` }, isRunning ? 'PAUSE' : 'START'),
+                h('button', { onClick: () => { setTime(totalTime); setIsRunning(false); }, className: 'px-8 py-5 rounded-3xl font-bold border-2 border-gray-700' }, 'RESET')
+              )
+            ),
+            h('div', { className: `p-6 rounded-3xl border flex items-center justify-between ${theme.card}` },
+              h('p', { className: 'font-bold' }, 'Set Custom Time (Min)'),
+              h('div', { className: 'flex gap-3' },
+                h('input', { 
+                  type: 'text', value: customMin, 
+                  onChange: (e) => {
+                    const val = e.target.value.replace(/[^0-9]/g, '');
+                    setCustomMin(val === "0" ? "1" : val);
+                  }, 
+                  className: 'w-20 bg-transparent border-b-2 border-indigo-500 text-center font-bold text-xl outline-none'
+                }),
+                h('button', { 
+                  onClick: () => { 
+                    let v = parseInt(customMin);
+                    if (isNaN(v) || v < 1) v = 1;
+                    setTime(v*60); setTotalTime(v*60); setIsRunning(false); 
+                  }, 
+                  className: 'bg-indigo-600 px-8 py-2 rounded-xl font-bold text-white' 
+                }, 'SET')
+              )
+            )
+          ),
+
+          activeTab === 'tasks' && h('div', { className: 'space-y-4' },
+            h('div', { className: 'flex justify-between items-center px-1' },
+                h('p', { className: 'text-[10px] font-black uppercase opacity-50' }, 'Active Tasks'),
+                h('div', { className: 'flex gap-2' },
+                  h('button', { onClick: archiveCompleted, className: 'bg-amber-600/20 text-amber-500 px-3 py-1 rounded-lg font-black text-[10px]' }, 'ARCHIVE COMPLETED'),
+                  h('button', { onClick: exportData, className: 'bg-emerald-600/20 text-emerald-500 px-3 py-1 rounded-lg font-black text-[10px]' }, 'EXPORT'),
+                  h('label', { className: 'bg-blue-600/20 text-blue-500 px-3 py-1 rounded-lg font-black text-[10px] cursor-pointer' }, 'IMPORT', h('input', { type: 'file', hidden: true, onChange: importData }))
+                )
+            ),
+            h('div', { className: `p-4 rounded-3xl border flex flex-col md:flex-row gap-3 ${theme.card}` },
+              h('input', { placeholder: 'What are you working on?', value: newTask, onChange: (e) => setNewTask(e.target.value), className: 'flex-1 bg-transparent px-2 outline-none font-bold text-lg' }),
+              h('div', { className: 'flex gap-2' },
+                ['low', 'medium', 'high'].map(p => h('button', { key: p, onClick: () => setNewPriority(p), className: `px-3 py-1 rounded-lg text-[10px] font-black uppercase border-2 ${newPriority === p ? 'border-indigo-500 bg-indigo-500/10' : 'border-gray-700 opacity-40'}` }, p)),
+                h('button', { onClick: () => { if(newTask) { setTasks([{id: Date.now(), text: newTask, priority: newPriority, done: false, archived: false, createdAt: new Date().toISOString(), lastDone: null}, ...tasks]); setNewTask(""); } }, className: 'bg-indigo-600 px-6 py-2 rounded-xl font-black text-white text-sm shadow-lg' }, 'ADD')
+              )
+            ),
+            h('div', { className: 'flex gap-2 p-1 bg-black/10 rounded-xl w-fit' },
+              ['all', 'high', 'medium', 'low'].map(f => h('button', { key: f, onClick: () => setTaskFilter(f), className: `px-4 py-1.5 rounded-lg text-[10px] font-black uppercase transition-all ${taskFilter === f ? 'bg-indigo-600 text-white' : 'opacity-40'}` }, f))
+            ),
+            h('div', { className: 'space-y-3' },
+              tasks.filter(t => !t.archived && (taskFilter === 'all' || t.priority === taskFilter)).map(t => h('div', { key: t.id, className: `p-5 rounded-2xl border flex justify-between items-center ${theme.card} border-l-4 ${t.priority === 'high' ? 'border-l-red-500' : t.priority === 'medium' ? 'border-l-fuchsia-500' : 'border-l-indigo-500'}` },
+                h('div', { className: 'flex items-center gap-4 flex-1' },
+                  h('button', { onClick: () => setTasks(tasks.map(tk => tk.id === t.id ? {...tk, done: !tk.done} : tk)), className: 'text-2xl' }, t.done ? '✅' : '⭕'),
+                  h('div', { className: 'flex-1' }, 
+                    editingTaskId === t.id ? h('input', { 
+                      autoFocus: true,
+                      className: 'bg-transparent font-bold text-lg outline-none border-b border-indigo-500 w-full',
+                      value: t.text,
+                      onBlur: () => setEditingTaskId(null),
+                      onChange: (e) => handleTaskEdit(t.id, 'text', e.target.value)
+                    }) : h('p', { className: `font-bold text-lg ${t.done ? 'line-through opacity-30' : ''}`, onClick: () => setEditingTaskId(t.id) }, t.text),
+                    h('div', { className: 'flex gap-3 items-center mt-1' },
+                      h('select', { 
+                        className: `text-[9px] font-black uppercase bg-transparent text-priority-${t.priority}`,
+                        value: t.priority,
+                        onChange: (e) => handleTaskEdit(t.id, 'priority', e.target.value)
+                      }, ['low', 'medium', 'high'].map(p => h('option', { value: p, className: 'text-black' }, p))),
+                      h('span', { className: 'text-[9px] opacity-40 uppercase font-bold' }, `Created: ${new Date(t.createdAt).toLocaleDateString()}`),
+                      t.lastDone && h('span', { className: 'text-[9px] text-emerald-500 uppercase font-black' }, `Last: ${new Date(t.lastDone).toLocaleDateString()}`)
+                    )
+                  )
+                ),
+                h('div', { className: 'flex gap-2' },
+                  h('button', { onClick: () => selectTaskForFocus(t.id), className: 'bg-indigo-500/10 text-indigo-500 px-4 py-2 rounded-xl font-black text-[10px]' }, 'FOCUS'),
+                  h('button', { onClick: () => deleteTask(t.id), className: 'bg-red-500/10 text-red-500 px-2 py-2 rounded-xl font-black text-[10px]' }, '🗑️')
+                )
+              ))
+            )
+          ),
+
+          activeTab === 'archive' && h('div', { className: 'space-y-4' },
+            h('div', { className: 'flex justify-between items-center px-1' },
+                h('p', { className: 'text-[10px] font-black uppercase opacity-50' }, 'Archived & Completed'),
+                h('button', { onClick: clearArchived, className: 'bg-red-600/20 text-red-500 px-3 py-1 rounded-lg font-black text-[10px]' }, 'CLEAR ARCHIVE')
+            ),
+            h('div', { className: 'space-y-3' },
+              tasks.filter(t => t.archived).length === 0 ? h('p', {className: 'text-center py-20 opacity-30 font-bold'}, 'No archived tasks found.') :
+              tasks.filter(t => t.archived).map(t => h('div', { key: t.id, className: `p-5 rounded-2xl border flex justify-between items-center ${theme.card} opacity-60` },
+                h('div', { className: 'flex items-center gap-4 flex-1' },
+                   h('span', {className: 'text-2xl'}, '📁'),
+                   h('div', null, 
+                     h('p', { className: 'font-bold text-lg line-through' }, t.text),
+                     h('p', { className: 'text-[9px] uppercase font-black opacity-50' }, `Completed: ${t.lastDone ? new Date(t.lastDone).toLocaleDateString() : 'N/A'}`)
+                   )
+                ),
+                h('div', { className: 'flex gap-2' },
+                  h('button', { onClick: () => unarchiveTask(t.id), className: 'bg-indigo-500/10 text-indigo-500 px-4 py-2 rounded-xl font-black text-[10px]' }, 'RESTORE'),
+                  h('button', { onClick: () => deleteTask(t.id), className: 'bg-red-500/10 text-red-500 px-2 py-2 rounded-xl font-black text-[10px]' }, 'DELETE')
+                )
+              ))
+            )
+          ),
+
+          activeTab === 'stats' && h('div', { className: 'space-y-6' },
+            h('div', { className: `p-8 rounded-[40px] shadow-2xl relative overflow-hidden transition-all duration-500 ${statSlide === 0 ? 'bg-gradient-to-br from-indigo-600 to-indigo-900' : 'bg-gradient-to-br from-orange-500 to-rose-700'} text-white` },
+              statSlide === 0 ? h('div', null, 
+                h('p', { className: 'text-[10px] font-black tracking-widest uppercase opacity-70' }, 'Yearly Insights'),
+                h('h2', { className: 'text-3xl font-black mt-2' }, yearlyReview.peak),
+                h('p', { className: 'text-xs opacity-80 font-bold uppercase' }, 'Your Peak Performance Month'),
+                h('div', { className: 'mt-8 flex justify-between' },
+                  h('div', null, h('p', { className: 'text-2xl font-black' }, formatTimeVal(yearlyReview.total)), h('p', { className: 'text-[9px] font-black uppercase' }, 'Total Annual')),
+                  h('div', { className: 'text-right' }, h('p', { className: 'text-2xl font-black' }, streakCount), h('p', { className: 'text-[9px] font-black uppercase' }, 'Current Streak'))
+                )
+              ) : h('div', null,
+                h('p', { className: 'text-[10px] font-black tracking-widest uppercase opacity-70' }, 'Elite Rank Progress'),
+                h('h2', { className: 'text-3xl font-black mt-2' }, `${rank.icon} ${rank.label}`),
+                h('div', { className: 'mt-6 h-3 w-full bg-white/20 rounded-full overflow-hidden' }, 
+                  h('div', { className: 'h-full bg-white shadow-[0_0_15px_white]', style: { width: `${Math.min(100, (streakCount/365)*100)}%` } })
+                ),
+                h('p', { className: 'text-[10px] font-bold mt-4 uppercase tracking-widest' }, `Next Milestone Days: ${streakCount < 7 ? '7' : streakCount < 21 ? '21' : streakCount < 100 ? '100' : '365'}`)
+              ),
+              h('button', { onClick: () => setStatSlide(statSlide === 0 ? 1 : 0), className: 'absolute top-6 right-6 bg-white/20 hover:bg-white/40 p-2 rounded-full text-[10px] font-black' }, 'SWITCH VIEW')
+            ),
+
+            // CHART SECTION
+            h('div', { className: `p-6 rounded-[30px] border ${theme.card} shadow-lg` },
+              h('div', { className: 'flex justify-between items-center mb-4' },
+                h('p', { className: 'text-[10px] font-black uppercase tracking-widest opacity-50' }, 'Weekly Momentum'),
+                h('button', { 
+                  onClick: () => setStatUnit(statUnit === 'hrs' ? 'mins' : 'hrs'),
+                  className: 'px-4 py-1.5 rounded-lg bg-indigo-600/10 text-indigo-500 font-black text-[9px] tracking-widest'
+                }, statUnit === 'hrs' ? 'SHOW MINS' : 'SHOW HRS')
+              ),
+              // Priority Legend for Chart
+              h('div', { className: 'flex gap-4 mb-4 justify-center' },
+                [['High', '#ef4444'], ['Medium', '#d946ef'], ['Low', '#6366f1']].map(([l, c]) => 
+                  h('div', { key: l, className: 'flex items-center gap-1.5' },
+                    h('div', { className: 'w-2 h-2 rounded-full', style: { backgroundColor: c } }),
+                    h('span', { className: 'text-[8px] font-black opacity-60 uppercase' }, l)
+                  )
+                )
+              ),
+              h('div', { className: 'h-48 w-full' }, 
+                h('canvas', { ref: chartRef })
+              )
+            ),
+
+            h('div', { className: 'space-y-3' },
+              h('div', { className: 'flex justify-between items-center px-1' },
+                h('p', { className: 'text-[10px] font-black uppercase opacity-50' }, 'Focus Distribution'),
+                h('button', { 
+                  onClick: () => setStatsCollapsed(!statsCollapsed),
+                  className: 'bg-indigo-500/10 text-indigo-500 px-3 py-1 rounded-lg font-black text-[10px] tracking-widest hover:bg-indigo-500/20'
+                }, statsCollapsed ? 'SHOW ALL' : 'COLLAPSE')
+              ),
+              !statsCollapsed && taskStats.map(([name, data]) => h('div', { key: name, className: `p-6 rounded-3xl border ${theme.card} flex justify-between items-center shadow-md` },
+                h('div', { className: 'flex items-center gap-4' },
+                  h('div', { className: `w-3 h-3 rounded-full ${data.priority === 'high' ? 'bg-red-500' : data.priority === 'medium' ? 'bg-fuchsia-500' : 'bg-indigo-500'}` }),
+                  h('p', { className: 'font-bold text-lg' }, name)
+                ),
+                h('p', { className: 'text-2xl font-black text-indigo-500' }, formatTimeVal(data.mins))
+              ))
+            )
+          ),
+
+          activeTab === 'calendar' && h('div', { className: 'space-y-8' },
+            h('div', { className: `p-8 rounded-[40px] border ${theme.card} shadow-2xl` },
+              h('div', { className: 'flex flex-col md:flex-row justify-between items-center mb-6 gap-4' },
+                h('div', { className: 'flex items-center gap-4' },
+                  h('button', { 
+                    onClick: () => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() - 1, 1)), 
+                    className: 'hover:bg-indigo-500/20 p-2 rounded-full transition-colors' 
+                  }, '←'),
+                  h('div', { className: 'flex gap-2 items-center bg-black/10 px-4 py-2 rounded-2xl' },
+                    h('select', { 
+                      value: viewDate.getMonth(), 
+                      onChange: (e) => setViewDate(new Date(viewDate.getFullYear(), parseInt(e.target.value), 1)),
+                      className: `bg-transparent ${darkMode ? 'text-white' : 'text-slate-900'} text-xl font-black uppercase outline-none`
+                    }, Array.from({length: 12}).map((_, i) => h('option', {key: i, value: i, className: 'bg-white text-black'}, new Date(0, i).toLocaleString('default', {month: 'long'})))),
+                    h('select', { 
+                      value: viewDate.getFullYear(), 
+                      onChange: (e) => setViewDate(new Date(parseInt(e.target.value), viewDate.getMonth(), 1)),
+                      className: `bg-transparent ${darkMode ? 'text-white' : 'text-slate-900'} text-xl font-black uppercase outline-none`
+                    }, Array.from({length: 10}).map((_, i) => {
+                      const yr = 2024 + i;
+                      return h('option', {key: yr, value: yr, className: 'bg-white text-black'}, yr);
+                    }))
+                  ),
+                  h('button', { 
+                    onClick: () => setViewDate(new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 1)), 
+                    className: 'hover:bg-indigo-500/20 p-2 rounded-full transition-colors' 
+                  }, '→')
+                ),
+                h('button', {
+                  onClick: () => setViewDate(new Date()),
+                  className: 'bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-2 rounded-xl font-black text-[10px] tracking-widest transition-all shadow-lg active:scale-95'
+                }, 'TODAY')
+              ),
+              h('div', { className: 'grid grid-cols-7 gap-3' },
+                ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => h('div', {key: d, className: 'text-center text-[10px] font-black opacity-30 uppercase'}, d)),
+                Array.from({length: new Date(viewDate.getFullYear(), viewDate.getMonth(), 1).getDay()}).map((_, i) => h('div', {key: `e-${i}`})),
+                Array.from({length: new Date(viewDate.getFullYear(), viewDate.getMonth() + 1, 0).getDate()}).map((_, i) => {
+                  const day = i + 1;
+                  const dDate = new Date(viewDate.getFullYear(), viewDate.getMonth(), day);
+                  const isToday = dDate.toDateString() === new Date().toDateString();
+                  const dayLogs = history.filter(h => new Date(h.date).toDateString() === dDate.toDateString());
+                  let heat = 'bg-heat-none';
+                  const totalDayMins = dayLogs.reduce((acc, curr) => acc + curr.duration, 0);
+                  
+                  if (totalDayMins > 0) heat = 'bg-heat-rest';
+                  if (totalDayMins > 60) heat = 'bg-heat-low';
+                  if (totalDayMins > 120) heat = 'bg-heat-medium';
+                  if (totalDayMins > 240) heat = 'bg-heat-high';
+
+                  return h('div', { key: day, className: `day-cell ${heat} ${isToday ? 'today-marker' : ''}` }, day);
+                })
+              ),
+              h('div', { className: 'mt-10 p-6 bg-black/5 rounded-[30px]' },
+                h('p', { className: 'text-center text-[10px] font-black uppercase tracking-widest opacity-40 mb-4' }, 'Focus Intensity Legend'),
+                h('div', { className: 'flex flex-wrap justify-center gap-6 text-[10px] font-black uppercase' },
+                  [['Elite (4h+)', 'bg-heat-high'], ['Deep (2h+)', 'bg-heat-medium'], ['Steady (1h+)', 'bg-heat-low'], ['Active (>0m)', 'bg-heat-rest'], ['None', 'bg-heat-none']].map(([l, c]) => 
+                    h('div', { key: l, className: 'flex items-center gap-2' }, h('div', {className: `w-4 h-4 rounded-md shadow-sm ${c}`}), l))
+                )
+              )
+            )
+          )
+        ))
+      );
+    }
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(h(FocusApp));
+  </script>
+</body>
+</html>
